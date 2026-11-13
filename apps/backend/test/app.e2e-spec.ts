@@ -287,7 +287,11 @@ describe('HTTP conventions (e2e)', () => {
 
 describe('Enrollments challenge (e2e)', () => {
   let app: NestFastifyApplication | undefined;
-  const setString = vi.fn<(key: string, value: string, ttlSeconds: number) => Promise<void>>();
+  const setNx = vi.fn<(key: string, value: string, ttlSeconds: number) => Promise<boolean>>();
+  const evalFn =
+    vi.fn<
+      (script: string, numKeys: number, ...keysAndArgs: (string | number)[]) => Promise<number>
+    >();
 
   function getApp(): NestFastifyApplication {
     if (!app) {
@@ -298,13 +302,14 @@ describe('Enrollments challenge (e2e)', () => {
 
   beforeEach(async () => {
     vi.stubEnv('NODE_ENV', 'development');
-    setString.mockResolvedValue(undefined);
+    setNx.mockResolvedValue(true);
+    evalFn.mockResolvedValue(1);
     const { AppModule } = await import('./../src/app.module.js');
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
       .overrideProvider(RedisService)
-      .useValue({ setString } satisfies Partial<RedisService>)
+      .useValue({ setNx, eval: evalFn } satisfies Partial<RedisService>)
       .compile();
     const config = moduleFixture.get(AppConfigService);
 
@@ -334,69 +339,184 @@ describe('Enrollments challenge (e2e)', () => {
     await app.getHttpAdapter().getInstance().ready();
   });
 
-  it('stores the OTP in Redis under a unique key with a 2 minute TTL and returns 200', async () => {
-    const response = await getApp().inject({
-      method: 'POST',
-      url: '/api/v1/enrollments/challenge',
-      payload: { phone: '09121234567' },
+  describe('POST /api/v1/enrollments/challenge', () => {
+    it('creates a challenge, stores OTP in Redis with NX and 2 minute TTL, returns 200 with expiresIn', async () => {
+      const response = await getApp().inject({
+        method: 'POST',
+        url: '/api/v1/enrollments/challenge',
+        payload: { phone: '09121234567' },
+      });
+
+      expect(response.statusCode).toBe(200);
+      const body = JSON.parse(response.body) as {
+        success: boolean;
+        data: { expiresIn: number };
+        error: unknown;
+      };
+      expect(body.success).toBe(true);
+      expect(body.error).toBeNull();
+      expect(body.data).toEqual({ expiresIn: 120 });
+
+      expect(setNx).toHaveBeenCalledOnce();
+      const [key, value, ttl] = setNx.mock.calls[0] ?? [];
+      expect(key).toBe('enrollment:otp:09121234567');
+      expect(value).toMatch(/^[1-9]\d{5}$/);
+      expect(ttl).toBe(120);
     });
 
-    expect(response.statusCode).toBe(200);
-    const body = JSON.parse(response.body) as {
-      success: boolean;
-      data: { phone: string; expiresIn: number };
-      error: unknown;
-    };
-    expect(body.success).toBe(true);
-    expect(body.error).toBeNull();
-    expect(body.data).toEqual({ phone: '09121234567', expiresIn: 120 });
+    it('returns 429 OTP_ALREADY_SENT when challenge already exists for the phone', async () => {
+      setNx.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
 
-    expect(setString).toHaveBeenCalledOnce();
-    const [key, value, ttl] = setString.mock.calls[0] ?? [];
-    expect(key).toMatch(/^otp:[0-9a-f-]{36}$/);
-    expect(value).toMatch(/^[1-9]\d{5}$/);
-    expect(ttl).toBe(120);
+      // First request - succeeds
+      await getApp().inject({
+        method: 'POST',
+        url: '/api/v1/enrollments/challenge',
+        payload: { phone: '09121234567' },
+      });
+
+      // Second request - fails with 429
+      const response = await getApp().inject({
+        method: 'POST',
+        url: '/api/v1/enrollments/challenge',
+        payload: { phone: '09121234567' },
+      });
+
+      expect(response.statusCode).toBe(429);
+      const body = JSON.parse(response.body) as {
+        success: boolean;
+        data: unknown;
+        error: { code: string; message: string };
+      };
+      expect(body.success).toBe(false);
+      expect(body.data).toBeNull();
+      expect(body.error.code).toBe('OTP_ALREADY_SENT');
+      expect(body.error.message).toBe(
+        'کد تأیید قبلاً ارسال شده است. لطفاً کمی بعد دوباره تلاش کنید.',
+      );
+    });
+
+    it('rejects an invalid Iranian phone number with a validation error', async () => {
+      const response = await getApp().inject({
+        method: 'POST',
+        url: '/api/v1/enrollments/challenge',
+        payload: { phone: '08121234567' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      const body = JSON.parse(response.body) as {
+        success: boolean;
+        data: unknown;
+        error: { code: string };
+      };
+      expect(body.success).toBe(false);
+      expect(body.data).toBeNull();
+      expect(body.error.code).toBe('VALIDATION_FAILED');
+      expect(setNx).not.toHaveBeenCalled();
+    });
   });
 
-  it('uses a different Redis key for every request', async () => {
-    await getApp().inject({
-      method: 'POST',
-      url: '/api/v1/enrollments/challenge',
-      payload: { phone: '09121234567' },
-    });
-    await getApp().inject({
-      method: 'POST',
-      url: '/api/v1/enrollments/challenge',
-      payload: { phone: '09121234567' },
+  describe('POST /api/v1/enrollments/verify', () => {
+    it('verifies a correct OTP and returns 200 with verified: true', async () => {
+      const response = await getApp().inject({
+        method: 'POST',
+        url: '/api/v1/enrollments/verify',
+        payload: { phone: '09121234567', otp: '123456' },
+      });
+
+      expect(response.statusCode).toBe(200);
+      const body = JSON.parse(response.body) as {
+        success: boolean;
+        data: { verified: true };
+        error: unknown;
+      };
+      expect(body.success).toBe(true);
+      expect(body.error).toBeNull();
+      expect(body.data).toEqual({ verified: true });
+
+      expect(evalFn).toHaveBeenCalledOnce();
+      const [script, numKeys, key, otp] = evalFn.mock.calls[0] ?? [];
+      expect(script).toContain('GET');
+      expect(script).toContain('DEL');
+      expect(numKeys).toBe(1);
+      expect(key).toBe('enrollment:otp:09121234567');
+      expect(otp).toBe('123456');
     });
 
-    const keys = setString.mock.calls.map(([callKey]) => callKey);
-    expect(keys).toHaveLength(2);
-    expect(new Set(keys).size).toBe(2);
-  });
+    it('returns 400 OTP_INVALID for wrong OTP', async () => {
+      evalFn.mockResolvedValue(0);
 
-  it('rejects an invalid Iranian phone number with a validation error', async () => {
-    const response = await getApp().inject({
-      method: 'POST',
-      url: '/api/v1/enrollments/challenge',
-      payload: { phone: '08121234567' },
+      const response = await getApp().inject({
+        method: 'POST',
+        url: '/api/v1/enrollments/verify',
+        payload: { phone: '09121234567', otp: '000000' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      const body = JSON.parse(response.body) as {
+        success: boolean;
+        data: unknown;
+        error: { code: string; message: string };
+      };
+      expect(body.success).toBe(false);
+      expect(body.data).toBeNull();
+      expect(body.error.code).toBe('OTP_INVALID');
+      expect(body.error.message).toBe('کد وارد شده نادرست است یا منقضی شده است.');
     });
 
-    expect(response.statusCode).toBe(400);
-    const body = JSON.parse(response.body) as {
-      success: boolean;
-      data: unknown;
-      error: { code: string };
-    };
-    expect(body.success).toBe(false);
-    expect(body.data).toBeNull();
-    expect(body.error.code).toBe('VALIDATION_FAILED');
-    expect(setString).not.toHaveBeenCalled();
+    it('returns 400 OTP_INVALID for expired OTP (same as missing)', async () => {
+      evalFn.mockResolvedValue(0);
+
+      const response = await getApp().inject({
+        method: 'POST',
+        url: '/api/v1/enrollments/verify',
+        payload: { phone: '09121234567', otp: '123456' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      const body = JSON.parse(response.body) as { error: { code: string } };
+      expect(body.error.code).toBe('OTP_INVALID');
+    });
+
+    it('consumes the OTP on successful verification (cannot replay)', async () => {
+      // First verification succeeds
+      await getApp().inject({
+        method: 'POST',
+        url: '/api/v1/enrollments/verify',
+        payload: { phone: '09121234567', otp: '123456' },
+      });
+
+      // Second verification with same OTP fails
+      evalFn.mockResolvedValue(0);
+      const response = await getApp().inject({
+        method: 'POST',
+        url: '/api/v1/enrollments/verify',
+        payload: { phone: '09121234567', otp: '123456' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      const body = JSON.parse(response.body) as { error: { code: string } };
+      expect(body.error.code).toBe('OTP_INVALID');
+      expect(evalFn).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects an invalid OTP format with a validation error', async () => {
+      const response = await getApp().inject({
+        method: 'POST',
+        url: '/api/v1/enrollments/verify',
+        payload: { phone: '09121234567', otp: '12345' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      const body = JSON.parse(response.body) as { error: { code: string } };
+      expect(body.error.code).toBe('VALIDATION_FAILED');
+      expect(evalFn).not.toHaveBeenCalled();
+    });
   });
 
   afterEach(async () => {
     await app?.close();
     vi.unstubAllEnvs();
-    setString.mockReset();
+    setNx.mockReset();
+    evalFn.mockReset();
   });
 });

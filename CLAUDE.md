@@ -17,6 +17,7 @@ Only the project owner adds rules to this section. Don't invent new ones.
 
 - No `any`, no `@ts-ignore`, no deprecated APIs or flags, and no TODO placeholders.
 - Never loosen strictness to silence an error. Fix the root cause.
+- The happy path of every method runs at its end. Conditions act only as guards: check the opposite case and exit early, instead of wrapping the main flow in an `if`.
 - Every app has the same script names: `dev`, `build`, `start`, `lint`, `typecheck`, `test`, `clean`. An app without tests must still exit successfully on `test`.
 - Don't create a shared UI package (`@repo/ui`). frontend and admin have different component sets.
 - Write the app's setup configuration inline in `main.ts`. Don't create separate setup files such as `app.setup.ts` or `http.ts`.
@@ -32,13 +33,13 @@ Only the project owner adds rules to this section. Don't invent new ones.
 - `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build` pass with zero errors and zero warnings, and running `pnpm build` a second time reports `FULL TURBO`.
 - **Every task is built and run before it is reported as done.** Run `pnpm dev`, and `pnpm start` after `pnpm build`, and confirm that every app boots without errors and answers on its port: frontend on 3000, admin on 5173 (dev) and 4173 (start), and backend on 4000 (`GET /health`). Stop the processes afterwards. If any app fails to build or run, the task is not done.
 
-<!-- ### Prompt log
+### Prompt log
 
 - **Save every prompt before doing anything else.** At the start of each prompt, write the user's prompt verbatim to `prompts/_NN.<slug>.md`.
   - `NN` is the next number: list the file names in `prompts/` (names only, never open the files), take the highest number and add 1, zero-padded to two digits (`_03`, `_04`, …).
   - `<slug>` is a short lowercase name for the prompt's main action, letters and digits only, no spaces, dashes or dots (e.g. `writefirstadr`, `setupturbo`).
   - The file contains the exact prompt text, unchanged: no summary, no added headings, no front matter.
-  - The prompt file is part of that prompt's single commit. -->
+  - The prompt file is part of that prompt's single commit.
 
 ### Architecture decisions (ADR)
 
@@ -55,11 +56,11 @@ Only the project owner adds rules to this section. Don't invent new ones.
 
 ### Ignored paths
 
-<!-- - **Never use the contents of `prompts/`.** The root `prompts/` folder is educational material only and is not part of the project.
+- **Never use the contents of `prompts/`.** The root `prompts/` folder is educational material only and is not part of the project.
   - Don't read, search, reference, edit, move or delete existing files in it.
   - The only allowed actions are listing file names to find the next number and creating the new prompt file (see Prompt log).
   - Its contents must never influence code, configuration, commits, plans or answers.
-  - If a search or tool result includes a file from `prompts/`, skip it. -->
+  - If a search or tool result includes a file from `prompts/`, skip it.
 
 ## Repository facts
 

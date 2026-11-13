@@ -17,6 +17,7 @@ Only the project owner adds rules to this section. Don't invent new ones.
 
 - No `any`, no `@ts-ignore`, no deprecated APIs or flags, and no TODO placeholders.
 - Never loosen strictness to silence an error. Fix the root cause.
+- The happy path of every method runs at its end. Conditions act only as guards: check the opposite case and exit early, instead of wrapping the main flow in an `if`.
 - Every app has the same script names: `dev`, `build`, `start`, `lint`, `typecheck`, `test`, `clean`. An app without tests must still exit successfully on `test`.
 - Don't create a shared UI package (`@repo/ui`). frontend and admin have different component sets.
 - Write the app's setup configuration inline in `main.ts`. Don't create separate setup files such as `app.setup.ts` or `http.ts`.

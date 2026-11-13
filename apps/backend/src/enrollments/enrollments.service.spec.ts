@@ -6,7 +6,7 @@ import { EnrollmentsService } from './enrollments.service.js';
 describe('EnrollmentsService', () => {
   let service: EnrollmentsService;
   let redis: RedisService;
-  const setString = vi.fn<(key: string, value: string, ttlSeconds: number) => Promise<void>>();
+  const setNx = vi.fn<(key: string, value: string, ttlSeconds: number) => Promise<boolean>>();
   const evalFn =
     vi.fn<
       (script: string, numKeys: number, ...keysAndArgs: (string | number)[]) => Promise<number>
@@ -14,37 +14,34 @@ describe('EnrollmentsService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    redis = { setString, eval: evalFn } as unknown as RedisService;
+    redis = { setNx, eval: evalFn } as unknown as RedisService;
     service = new EnrollmentsService(redis);
   });
 
   describe('createChallenge', () => {
-    it('returns the phone and expiresIn for a valid Iranian phone number', async () => {
-      setString.mockResolvedValue(undefined);
+    it('returns expiresIn for a valid Iranian phone number when key was set', async () => {
+      setNx.mockResolvedValue(true);
       const result = await service.createChallenge({ phone: '09121234567' });
 
-      expect(result.phone).toBe('09121234567');
-      expect(result.expiresIn).toBe(120);
-      expect(setString).toHaveBeenCalledTimes(1);
-      const [key, value, ttl] = setString.mock.calls[0] ?? [];
+      expect(result).toEqual({ expiresIn: 120 });
+      expect(setNx).toHaveBeenCalledTimes(1);
+      const [key, value, ttl] = setNx.mock.calls[0] ?? [];
       expect(key).toBe('enrollment:otp:09121234567');
       expect(value).toMatch(/^[1-9]\d{5}$/);
       expect(ttl).toBe(120);
     });
 
-    it('replaces the previous code for the same phone number', async () => {
-      setString.mockResolvedValue(undefined);
-      await service.createChallenge({ phone: '09121234567' });
-      await service.createChallenge({ phone: '09121234567' });
+    it('throws OTP_ALREADY_SENT when key already exists (was not set)', async () => {
+      setNx.mockResolvedValue(false);
 
-      expect(setString).toHaveBeenCalledTimes(2);
-      // Both calls use the same key (deterministic per phone)
-      const keys = setString.mock.calls.map(([callKey]) => callKey);
-      expect(new Set(keys).size).toBe(1);
+      await expect(service.createChallenge({ phone: '09121234567' })).rejects.toThrow(
+        'کد تأیید قبلاً ارسال شده است. لطفاً کمی بعد دوباره تلاش کنید.',
+      );
+      expect(setNx).toHaveBeenCalledTimes(1);
     });
 
     it('propagates Redis errors', async () => {
-      setString.mockRejectedValue(new Error('Redis down'));
+      setNx.mockRejectedValue(new Error('Redis down'));
       await expect(service.createChallenge({ phone: '09121234567' })).rejects.toThrow('Redis down');
     });
   });

@@ -13,7 +13,6 @@ import { EnrollmentsService } from './enrollments.service.js';
 
 // Zod schema for the challenge result payload (before envelope wrapping)
 const challengeResultSchema = z.object({
-  phone: z.string(),
   expiresIn: z.number().int().positive(),
 });
 
@@ -46,6 +45,7 @@ export class EnrollmentsController {
   })
   @ApiSuccess(HttpStatus.OK, challengeResultSchema)
   @ApiFailure(HttpStatus.BAD_REQUEST)
+  @ApiFailure(HttpStatus.TOO_MANY_REQUESTS)
   async challenge(
     @Body(new ZodValidationPipe(challengeSchema)) body: ChallengeInput,
   ): Promise<ChallengeResult> {

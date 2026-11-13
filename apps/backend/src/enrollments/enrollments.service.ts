@@ -27,7 +27,6 @@ function challengeKey(phone: string): string {
 }
 
 export interface ChallengeResult {
-  phone: string;
   expiresIn: number;
 }
 
@@ -39,16 +38,27 @@ export interface VerifyResult {
 export class EnrollmentsService {
   constructor(private readonly redis: RedisService) {}
 
-  // Stores the code as a plain Redis string, not JSON. A new challenge for the same number
-  // replaces the previous code and restarts its TTL.
+  // Stores the code as a plain Redis string, not JSON. NX keeps a pending challenge as it is: a new
+  // request for the same number changes neither the code nor its TTL, and the request fails with
+  // OTP_ALREADY_SENT.
   async createChallenge(input: ChallengeInput): Promise<ChallengeResult> {
     const code = randomInt(OTP_MIN, OTP_MAX).toString();
-    await this.redis.setString(challengeKey(input.phone), code, OTP_TTL_SECONDS);
 
-    return {
-      phone: input.phone,
-      expiresIn: OTP_TTL_SECONDS,
-    };
+    const wasSet = await this.redis.setNx(challengeKey(input.phone), code, OTP_TTL_SECONDS);
+
+    // Guard: key already existed, a pending challenge is kept as it is
+    if (!wasSet) {
+      throw new AppException(
+        'OTP_ALREADY_SENT',
+        HttpStatus.TOO_MANY_REQUESTS,
+        'کد تأیید قبلاً ارسال شده است. لطفاً کمی بعد دوباره تلاش کنید.',
+      );
+    }
+
+    // Happy path: key was newly created, send the code by SMS
+    // TODO: Send SMS with the OTP code here
+
+    return { expiresIn: OTP_TTL_SECONDS };
   }
 
   // A missing, expired or wrong code gets the same error, so a client cannot tell whether a
