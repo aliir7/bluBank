@@ -1,5 +1,6 @@
 import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import { ApiBody, ApiOperation, ApiTags, type SchemaObject } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 
 import { ApiFailure, ApiSuccess } from '../common/decorators/api-decorators.js';
@@ -34,6 +35,7 @@ export class EnrollmentsController {
 
   @Post('challenge')
   @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } }) // 5 OTP requests per minute per IP
   @ApiOperation({
     summary: 'Create enrollment challenge (OTP)',
     description:
@@ -54,6 +56,7 @@ export class EnrollmentsController {
 
   @Post('verify')
   @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } }) // 10 verify attempts per minute per IP
   @ApiOperation({
     summary: 'Verify enrollment challenge (OTP)',
     description:

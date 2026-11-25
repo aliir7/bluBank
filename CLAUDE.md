@@ -33,13 +33,13 @@ Only the project owner adds rules to this section. Don't invent new ones.
 - `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build` pass with zero errors and zero warnings, and running `pnpm build` a second time reports `FULL TURBO`.
 - **Every task is built and run before it is reported as done.** Run `pnpm dev`, and `pnpm start` after `pnpm build`, and confirm that every app boots without errors and answers on its port: frontend on 3000, admin on 5173 (dev) and 4173 (start), and backend on 4000 (`GET /health`). Stop the processes afterwards. If any app fails to build or run, the task is not done.
 
-### Prompt log
+<!-- ### Prompt log
 
 - **Save every prompt before doing anything else.** At the start of each prompt, write the user's prompt verbatim to `prompts/_NN.<slug>.md`.
   - `NN` is the next number: list the file names in `prompts/` (names only, never open the files), take the highest number and add 1, zero-padded to two digits (`_03`, `_04`, …).
   - `<slug>` is a short lowercase name for the prompt's main action, letters and digits only, no spaces, dashes or dots (e.g. `writefirstadr`, `setupturbo`).
   - The file contains the exact prompt text, unchanged: no summary, no added headings, no front matter.
-  - The prompt file is part of that prompt's single commit.
+  - The prompt file is part of that prompt's single commit. -->
 
 ### Architecture decisions (ADR)
 

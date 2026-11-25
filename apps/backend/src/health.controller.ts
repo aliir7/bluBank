@@ -1,5 +1,6 @@
 import { Controller, Get, Version, VERSION_NEUTRAL } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
 import { z } from 'zod';
 
 import { ApiSuccess } from './common/decorators/api-decorators.js';
@@ -11,6 +12,7 @@ const healthDataSchema = z.object({
 
 @ApiTags('Health')
 @Controller('health')
+@SkipThrottle()
 export class HealthController {
   @Get()
   @Version(VERSION_NEUTRAL)

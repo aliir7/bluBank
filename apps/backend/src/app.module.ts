@@ -9,12 +9,14 @@ import { AppConfigService } from './config/app-config.service.js';
 import { EnrollmentsModule } from './enrollments/enrollments.module.js';
 import { HealthController } from './health.controller.js';
 import { RedisModule } from './redis/redis.module.js';
+import { ThrottlerConfigModule } from './throttler/throttler.module.js';
 
 @Module({
   imports: [
     AppConfigModule,
     EnrollmentsModule,
     RedisModule,
+    ThrottlerConfigModule,
     LoggerModule.forRootAsync({
       imports: [AppConfigModule],
       inject: [AppConfigService],

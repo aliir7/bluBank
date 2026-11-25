@@ -12,7 +12,9 @@ import {
 } from '@nestjs/common';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test, TestingModule } from '@nestjs/testing';
+import { Throttle } from '@nestjs/throttler';
 import { FastifyReply, FastifyRequest } from 'fastify';
+import { Redis } from 'ioredis';
 import { Logger } from 'nestjs-pino';
 import { z } from 'zod';
 
@@ -21,6 +23,18 @@ import { ZodValidationPipe } from './../src/common/pipes/zod-validation.pipe.js'
 import { AppConfigService } from './../src/config/app-config.service.js';
 import { REQUEST_ID_HEADER, resolveRequestId } from './../src/logging/request-id.js';
 import { RedisService } from './../src/redis/redis.service.js';
+
+// Flushes all Redis keys between tests so rate-limit counters and OTP data
+// do not leak across test cases that share the same Redis instance.
+async function flushRedis(): Promise<void> {
+  const client = new Redis({ host: 'localhost', port: 6379, keyPrefix: 'blubank:' });
+  try {
+    // FLUSHDB removes all keys in the current database
+    await client.flushdb();
+  } finally {
+    client.disconnect();
+  }
+}
 
 const requestSchema = z.object({
   amount: z.coerce.number().int().positive(),
@@ -86,6 +100,16 @@ class ValidationTestController {
   }
 }
 
+// A test controller that opts into rate limiting via @Throttle()
+@Controller('throttled')
+@Throttle({ default: { limit: 3, ttl: 1000 } }) // 3 requests per second
+class ThrottledTestController {
+  @Post('endpoint')
+  endpoint(@Body() body: { value: number }) {
+    return body;
+  }
+}
+
 describe('HTTP conventions (e2e)', () => {
   let app: NestFastifyApplication | undefined;
 
@@ -98,6 +122,10 @@ describe('HTTP conventions (e2e)', () => {
 
   beforeEach(async () => {
     vi.stubEnv('NODE_ENV', 'development');
+    // High limits for non-throttled tests
+    vi.stubEnv('THROTTLE_TTL', '60');
+    vi.stubEnv('THROTTLE_LIMIT', '1000');
+    vi.stubEnv('THROTTLE_BLOCK_DURATION', '60');
     const { AppModule } = await import('./../src/app.module.js');
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -279,9 +307,139 @@ describe('HTTP conventions (e2e)', () => {
     expect(blockedResponse.headers['access-control-allow-origin']).toBeUndefined();
   });
 
+  it('endpoint without @Throttle() has no rate-limit headers', async () => {
+    const response = await getApp().inject({
+      method: 'POST',
+      url: '/api/v1/test/body',
+      payload: { amount: 42 },
+    });
+
+    expect(response.statusCode).toBe(201);
+    // No rate-limit headers because endpoint is not throttled
+    expect(response.headers['x-ratelimit-limit']).toBeUndefined();
+    expect(response.headers['x-ratelimit-remaining']).toBeUndefined();
+    expect(response.headers['x-ratelimit-reset']).toBeUndefined();
+  });
+
   afterEach(async () => {
     await app?.close();
     vi.unstubAllEnvs();
+    await flushRedis();
+  });
+});
+
+describe('Throttler opt-in (e2e)', () => {
+  let app: NestFastifyApplication | undefined;
+
+  function getApp(): NestFastifyApplication {
+    if (!app) {
+      throw new Error('Test application has not been initialized');
+    }
+    return app;
+  }
+
+  beforeEach(async () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    // Low limits for throttled test
+    vi.stubEnv('THROTTLE_TTL', '1');
+    vi.stubEnv('THROTTLE_LIMIT', '3');
+    vi.stubEnv('THROTTLE_BLOCK_DURATION', '60');
+    const { AppModule } = await import('./../src/app.module.js');
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+      controllers: [ThrottledTestController],
+    }).compile();
+    const config = moduleFixture.get(AppConfigService);
+
+    app = moduleFixture.createNestApplication<NestFastifyApplication>(
+      new FastifyAdapter({
+        genReqId: (request: IncomingMessage | Http2ServerRequest) =>
+          resolveRequestId(request.headers[REQUEST_ID_HEADER]),
+        trustProxy: config.get('TRUST_PROXY'),
+        bodyLimit: config.get('BODY_LIMIT_BYTES'),
+      }),
+    );
+    app.useLogger(app.get(Logger));
+    app
+      .getHttpAdapter()
+      .getInstance()
+      .addHook('onRequest', async (request: FastifyRequest, reply: FastifyReply) => {
+        reply.header(REQUEST_ID_HEADER, request.id);
+      });
+    app.setGlobalPrefix('api', {
+      exclude: [{ path: 'health', method: RequestMethod.GET }],
+    });
+    app.enableVersioning({
+      type: VersioningType.URI,
+      defaultVersion: '1',
+    });
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+  });
+
+  it('endpoint with @Throttle() includes rate-limit headers', async () => {
+    const response = await getApp().inject({
+      method: 'POST',
+      url: '/api/v1/throttled/endpoint',
+      payload: { value: 1 },
+    });
+
+    expect(response.statusCode).toBe(201);
+    // Rate-limit headers present because endpoint has @Throttle()
+    expect(response.headers['x-ratelimit-limit']).toBe('3');
+    expect(response.headers['x-ratelimit-remaining']).toBe('2');
+    expect(response.headers['x-ratelimit-reset']).toEqual(expect.any(String));
+  });
+
+  it('returns 429 with error shape and Retry-After when limit exceeded', async () => {
+    const url = '/api/v1/throttled/endpoint';
+
+    // First 3 requests should succeed (limit = 3)
+    for (let i = 0; i < 3; i++) {
+      const response = await getApp().inject({
+        method: 'POST',
+        url,
+        payload: { value: 10 + i },
+      });
+      expect(response.statusCode).toBe(201);
+      const body = JSON.parse(response.body) as { success: boolean };
+      expect(body.success).toBe(true);
+    }
+
+    // 4th request should be rate limited (429)
+    const response = await getApp().inject({
+      method: 'POST',
+      url,
+      payload: { value: 99 },
+    });
+
+    expect(response.statusCode).toBe(429);
+    const body = JSON.parse(response.body) as {
+      success: boolean;
+      data: null;
+      error: { code: string; message: string };
+      meta: { requestId: string; path: string };
+    };
+    expect(body.success).toBe(false);
+    expect(body.data).toBeNull();
+    expect(body.error.code).toBe('RATE_LIMITED');
+    expect(body.error.message).toBe(
+      'تعداد درخواست‌ها بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید',
+    );
+    expect(body.meta.requestId).toEqual(expect.any(String));
+    expect(body.meta.path).toBe('/api/v1/throttled/endpoint');
+
+    // Check headers
+    expect(response.headers['retry-after']).toEqual(expect.any(String));
+    expect(response.headers['x-ratelimit-limit']).toBe('3');
+    expect(response.headers['x-ratelimit-remaining']).toBe('0');
+    expect(response.headers['x-ratelimit-reset']).toEqual(expect.any(String));
+  });
+
+  afterEach(async () => {
+    await app?.close();
+    vi.unstubAllEnvs();
+    await flushRedis();
   });
 });
 
@@ -302,6 +460,10 @@ describe('Enrollments challenge (e2e)', () => {
 
   beforeEach(async () => {
     vi.stubEnv('NODE_ENV', 'development');
+    // High throttler limits to avoid rate limiting during tests
+    vi.stubEnv('THROTTLE_TTL', '60');
+    vi.stubEnv('THROTTLE_LIMIT', '1000');
+    vi.stubEnv('THROTTLE_BLOCK_DURATION', '60');
     setNx.mockResolvedValue(true);
     evalFn.mockResolvedValue(1);
     const { AppModule } = await import('./../src/app.module.js');
@@ -518,5 +680,6 @@ describe('Enrollments challenge (e2e)', () => {
     vi.unstubAllEnvs();
     setNx.mockReset();
     evalFn.mockReset();
+    await flushRedis();
   });
 });

@@ -20,6 +20,9 @@ describe('validateEnv', () => {
       REDIS_PORT: 6379,
       REDIS_DB: 0,
       REDIS_KEY_PREFIX: 'blubank:',
+      THROTTLE_TTL: 60,
+      THROTTLE_LIMIT: 100,
+      THROTTLE_BLOCK_DURATION: 60,
     });
   });
 
@@ -70,12 +73,22 @@ describe('validateEnv', () => {
     expect(
       validateEnv({
         CORS_ORIGINS: 'https://app.example, https://admin.example',
-        TRUST_PROXY: 'true',
+        TRUST_PROXY: 'loopback, 10.0.0.0/8',
       }),
     ).toMatchObject({
       CORS_ORIGINS: ['https://app.example', 'https://admin.example'],
-      TRUST_PROXY: true,
+      TRUST_PROXY: 'loopback, 10.0.0.0/8',
     });
+  });
+
+  it('accepts TRUST_PROXY=false to disable proxy trust', () => {
+    expect(validateEnv({ TRUST_PROXY: 'false' }).TRUST_PROXY).toBe(false);
+  });
+
+  it('rejects invalid TRUST_PROXY values', () => {
+    expect(() => validateEnv({ TRUST_PROXY: 'true' })).toThrow(/TRUST_PROXY/);
+    expect(() => validateEnv({ TRUST_PROXY: '1' })).toThrow(/TRUST_PROXY/);
+    expect(() => validateEnv({ TRUST_PROXY: 'invalid' })).toThrow(/TRUST_PROXY/);
   });
 
   it('requires CORS_ORIGINS in production', () => {

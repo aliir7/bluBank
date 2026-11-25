@@ -27,7 +27,11 @@
         "REDIS_PORT",
         "REDIS_PASSWORD",
         "REDIS_DB",
-        "REDIS_KEY_PREFIX"
+        "REDIS_KEY_PREFIX",
+        "TRUST_PROXY",
+        "THROTTLE_TTL",
+        "THROTTLE_LIMIT",
+        "THROTTLE_BLOCK_DURATION"
       ]
     },
     "start": {
@@ -41,7 +45,11 @@
         "REDIS_PORT",
         "REDIS_PASSWORD",
         "REDIS_DB",
-        "REDIS_KEY_PREFIX"
+        "REDIS_KEY_PREFIX",
+        "TRUST_PROXY",
+        "THROTTLE_TTL",
+        "THROTTLE_LIMIT",
+        "THROTTLE_BLOCK_DURATION"
       ]
     },
     "clean": {
